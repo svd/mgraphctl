@@ -14,6 +14,10 @@
   Graph's depth ended the fetch, `fetched` at `cap` means mgraphctl's bound did.
 - The `mail`, `search` and `sharepoint` searches are unchanged: they still page 25 at a time to a
   200-item cap, and any HTTP 400 is still an error.
+- `tzdata` is a dependency on every platform, not only Windows. `zoneinfo` reads the host's own
+  tzdata first, and a host that ships it without the backward-compatibility links cannot resolve
+  the older IANA ids that Windows timezone names map onto, so `--tz` and the Outlook timezone
+  names behind it failed there.
 
 ## [0.5.1] — 2026-11-09
 

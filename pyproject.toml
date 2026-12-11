@@ -29,7 +29,10 @@ dependencies = [
   "typer>=0.27,<1",
   "markdownify>=1.2,<2",
   "keyring>=24,<26",
-  "tzdata; sys_platform == 'win32'",
+  # Every platform, not just Windows: `zoneinfo` reads the host's tzdata first, and a host that
+  # ships it without the backward-compatibility links cannot resolve the older IANA ids that
+  # Windows timezone names map onto (`render.WINDOWS_TO_IANA`). The package fills those in.
+  "tzdata",
   "tomli>=2,<3; python_version < '3.11'",
 ]
 
