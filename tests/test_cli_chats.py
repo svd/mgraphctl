@@ -501,7 +501,7 @@ def test_chats_search_labels_chat_and_channel_hits(invoke, graph):
                 "entityTypes": ["chatMessage"],
                 "query": {"queryString": "budget"},
                 "from": 0,
-                "size": 25,
+                "size": 500,
             }
         ]
     }
@@ -529,7 +529,138 @@ def test_chats_search_all_pages_on_more_results(invoke, graph):
     doc = json.loads(invoke("chats", "search", "budget", "--all", "--json").stdout)
     assert doc["count"] == 3
     assert routes[0].call_count == 2
-    assert json.loads(routes[0].calls[1].request.content)["requests"][0]["from"] == 25
+    assert json.loads(routes[0].calls[1].request.content)["requests"][0]["from"] == 500
+
+
+def search_hits(count: int, *, created: str, start: int = 0) -> list[dict]:
+    """`count` chat-message hits in one chat, all created at `created`."""
+    return [
+        {
+            "hitId": str(start + i),
+            "rank": start + i + 1,
+            "summary": "budget",
+            "resource": {
+                "@odata.type": "#microsoft.graph.chatMessage",
+                "id": f"AAMk-chat-{start + i:05d}",
+                "createdDateTime": created,
+                "chatId": CHAT,
+                "from": {"user": {"displayName": "Bob Example", "id": BOB}},
+            },
+        }
+        for i in range(count)
+    ]
+
+
+def search_page(hits: list[dict], *, more: bool, total: int | None = None) -> httpx.Response:
+    container = {"hits": hits, "moreResultsAvailable": more}
+    if total is not None:
+        container["total"] = total
+    return httpx.Response(200, json={"value": [{"hitsContainers": [container]}]})
+
+
+@covers("chats search")
+def test_chats_search_stops_on_an_empty_page_that_claims_more(invoke, graph):
+    """Graph answers a page with no hits and `moreResultsAvailable` true past the last hit."""
+    route = graph.post(f"{GRAPH}/v1.0/search/query").mock(
+        side_effect=[
+            search_page(search_hits(500, created="2026-12-07T10:00:00Z"), more=True),
+            search_page([], more=True, total=500),
+        ]
+    )
+    r = invoke("chats", "search", "budget", "--all", "--json")
+    assert r.exit_code == 0, r.stderr
+    doc = json.loads(r.stdout)
+    # The page that claimed more and delivered none ends the fetch, and says it was cut short.
+    assert route.call_count == 2
+    assert doc["fetched"] == 500 and doc["count"] == 500
+    assert doc["truncated"] is True
+
+
+@covers("chats search")
+def test_chats_search_treats_a_400_past_the_first_page_as_the_end(invoke, graph):
+    route = graph.post(f"{GRAPH}/v1.0/search/query").mock(
+        side_effect=[
+            search_page(search_hits(500, created="2026-12-07T10:00:00Z"), more=True),
+            graph_error(400, "BadRequest", "An exception occurred"),
+        ]
+    )
+    r = invoke("chats", "search", "budget", "--all", "--json")
+    assert r.exit_code == 0, r.stderr
+    doc = json.loads(r.stdout)
+    assert route.call_count == 2
+    assert doc["fetched"] == 500 and doc["truncated"] is True
+    assert r.stderr == ""
+
+
+@covers("chats search")
+def test_chats_search_400_on_the_first_page_is_an_error(invoke, graph):
+    graph.post(f"{GRAPH}/v1.0/search/query").mock(
+        return_value=graph_error(400, "BadRequest", "An exception occurred")
+    )
+    r = invoke("chats", "search", "budget", "--all")
+    assert r.exit_code == 1
+    assert r.stderr.startswith("error[BadRequest]: An exception occurred")
+
+
+@covers("chats search")
+@pytest.mark.parametrize(
+    "created,after,truncated",
+    [
+        # The fetch reached back past `--after`, so nothing in the window is behind the ceiling.
+        ("2026-11-01T10:00:00Z", "2026-12-04", False),
+        # It did not: the ceiling may be hiding in-window hits.
+        ("2026-12-07T10:00:00Z", "2026-12-04", True),
+        # No window, so there is no boundary the fetch can be said to have reached.
+        ("2026-11-01T10:00:00Z", None, True),
+    ],
+)
+def test_chats_search_reports_graphs_own_depth_limit(invoke, graph, created, after, truncated):
+    """At the ceiling, how far back the first 1000 hits reach is what says nothing was missed."""
+    graph.post(f"{GRAPH}/v1.0/search/query").mock(
+        side_effect=[
+            search_page(search_hits(500, created=created), more=True),
+            search_page(search_hits(500, created=created, start=500), more=True),
+            search_page([], more=False),
+        ]
+    )
+    args = ["chats", "search", "budget", "--all", "--json"]
+    if after is not None:
+        args += ["--after", after]
+    r = invoke(*args)
+    assert r.exit_code == 0, r.stderr
+    doc = json.loads(r.stdout)
+    assert doc["fetched"] == 1000
+    assert doc["truncated"] is truncated
+
+
+@covers("chats search")
+def test_chats_search_note_names_the_bound_that_cut_the_fetch(invoke, graph):
+    graph.post(f"{GRAPH}/v1.0/search/query").mock(
+        side_effect=[
+            search_page(search_hits(500, created="2026-12-07T10:00:00Z"), more=True),
+            search_page([], more=True),
+        ]
+    )
+    r = invoke("chats", "search", "budget", "--all")
+    assert r.exit_code == 0, r.stderr
+    assert "Graph stopped supplying hits before the bound" in r.stderr
+    assert "cap" not in r.stderr
+
+
+@covers("chats search")
+def test_chats_search_all_fetches_up_to_the_cap(invoke, graph):
+    page = search_hits(500, created="2026-12-07T10:00:00Z")
+    route = graph.post(f"{GRAPH}/v1.0/search/query").mock(
+        side_effect=[search_page(page, more=True) for _ in range(6)]
+    )
+    r = invoke("chats", "search", "budget", "--all", "--json")
+    assert r.exit_code == 0, r.stderr
+    doc = json.loads(r.stdout)
+    # Three pages of 500 reach the 1500-item cap, which is where the fetch stops.
+    assert route.call_count == 3
+    assert doc["cap"] == 1500 and doc["fetched"] == 1500 and doc["truncated"] is True
+    # The cap is what cut this fetch, so the note names it rather than Graph's own depth.
+    assert "1500-item cap" in invoke("chats", "search", "budget", "--all").stderr
 
 
 def test_shape_chat_hit_unit():

@@ -938,3 +938,57 @@ def test_timeout_ms_reaches_both_clients():
     client = GraphClient(lambda force: "tok", tz="UTC", timeout_ms=7_000)
     assert client.long_timeout.read == 7.0 * config.LONG_TIMEOUT_FACTOR
     client.close()
+
+
+def _search_body(hits, *, more):
+    return {"value": [{"hitsContainers": [{"hits": hits, "moreResultsAvailable": more}]}]}
+
+
+@respx.mock
+def test_search_without_tolerate_depth_keeps_asking_and_still_raises(client):
+    """The mail and files searches are unchanged: a 400 is a failure wherever it lands."""
+    route = respx.post(f"{V1}/search/query").mock(
+        side_effect=[
+            httpx.Response(200, json=_search_body([_hit("h1")], more=True)),
+            httpx.Response(400, json={"error": {"code": "BadRequest", "message": "boom"}}),
+        ]
+    )
+    with pytest.raises(errors.GraphError) as caught:
+        client.search(["message"], "q", size=1, limit=50)
+    assert caught.value.status == 400 and route.call_count == 2
+
+
+@respx.mock
+def test_search_tolerate_depth_reads_a_late_400_as_the_end(client):
+    route = respx.post(f"{V1}/search/query").mock(
+        side_effect=[
+            httpx.Response(200, json=_search_body([_hit("h1")], more=True)),
+            httpx.Response(400, json={"error": {"code": "BadRequest", "message": "boom"}}),
+        ]
+    )
+    result = client.search(["chatMessage"], "q", size=1, limit=50, tolerate_depth=True)
+    assert [h["hitId"] for h in result.hits] == ["h1"]
+    assert result.more is True and route.call_count == 2
+
+
+@respx.mock
+def test_search_tolerate_depth_still_raises_on_the_first_page(client):
+    respx.post(f"{V1}/search/query").mock(
+        return_value=httpx.Response(400, json={"error": {"code": "BadRequest", "message": "boom"}})
+    )
+    with pytest.raises(errors.GraphError):
+        client.search(["chatMessage"], "q", size=1, limit=50, tolerate_depth=True)
+
+
+@respx.mock
+def test_search_tolerate_depth_stops_on_an_empty_page(client):
+    route = respx.post(f"{V1}/search/query").mock(
+        side_effect=[
+            httpx.Response(200, json=_search_body([_hit("h1")], more=True)),
+            httpx.Response(200, json=_search_body([], more=True)),
+            httpx.Response(200, json=_search_body([_hit("h2")], more=False)),
+        ]
+    )
+    result = client.search(["chatMessage"], "q", size=1, limit=50, tolerate_depth=True)
+    assert [h["hitId"] for h in result.hits] == ["h1"]
+    assert result.more is True and route.call_count == 2

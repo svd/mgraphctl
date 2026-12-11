@@ -270,13 +270,11 @@ def search(
     tz = client.tz
     after_dt = parse_dt(after, tz) if after else None
     before_dt = parse_dt(before, tz, end_of_day=True) if before else None
-    found = chats.search_chat_messages(
-        client,
-        q,
-        after=after_dt,
-        before=before_dt,
-        limit=chats.CAP_SEARCH if all_ else limit,
-    )
+    bound = chats.CAP_SEARCH if all_ else limit
+    found = chats.search_chat_messages(client, q, after=after_dt, before=before_dt, limit=bound)
+    # Graph's own depth usually ends the fetch before the bound does, and then raising the bound
+    # is no answer, so which of the two cut it decides what the note says.
+    capped = found.fetched_count >= bound
     return ListResult(
         items=[chats.shape_chat_hit(hit) for hit in found.hits],
         truncated=found.more,
@@ -284,7 +282,8 @@ def search(
         cap=found.cap,
         query=found.query,
         window=Window(after=after_dt, before=before_dt),
-        hit_cap=chats.CAP_SEARCH if all_ else None,
+        hit_cap=bound if capped else None,
+        truncation_note=None if capped else chats.DEPTH_NOTE,
         empty_text="No messages found.",
         columns=[
             Column("id", "id"),
