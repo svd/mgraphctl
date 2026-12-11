@@ -14,7 +14,7 @@ description: >
 allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/mgraphctl *)
 metadata:
   author: Sviatoslav Sviridov
-  version: "0.5.1"
+  version: "0.6.0"
 ---
 
 # Microsoft Graph (Python CLI)

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.6.0] — 2026-12-11
 
 - `chats search` reads much deeper. It asks Graph for 500 hits a page instead of 25, and `--all`
   fetches up to 1500 instead of 200. Over one live 7-day window the same term went from 133 hits
