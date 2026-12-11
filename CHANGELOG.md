@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.6.0] — 2026-12-11
+
+- `chats search` reads much deeper. It asks Graph for 500 hits a page instead of 25, and `--all`
+  fetches up to 1500 instead of 200. Over one live 7-day window the same term went from 133 hits
+  to 195, in three requests instead of eight.
+- `chats search` reports an incomplete result instead of a clean one when Graph, not the bound,
+  ends the fetch. Graph stops supplying chat-message hits a little past rank 1000, and signals it
+  by a page with no hits while still claiming more, or HTTP 400 for an offset past the end: both
+  now return the hits already fetched with `truncated` true, and a 400 on the first page is still
+  an error. A fetch that reaches 1000 hits is `truncated` unless the oldest `createdDateTime`
+  among the first 1000 is older than `--after`. `fetched` below `cap` with `truncated` true means
+  Graph's depth ended the fetch, `fetched` at `cap` means mgraphctl's bound did.
+- The `mail`, `search` and `sharepoint` searches are unchanged: they still page 25 at a time to a
+  200-item cap, and any HTTP 400 is still an error.
+- `tzdata` is a dependency on every platform, not only Windows. `zoneinfo` reads the host's own
+  tzdata first, and a host that ships it without the backward-compatibility links cannot resolve
+  the older IANA ids that Windows timezone names map onto, so `--tz` and the Outlook timezone
+  names behind it failed there.
+
 ## [0.5.1] — 2026-11-09
 
 - `teams list`, and any `teams` verb given a `TEAM` by display name, check for

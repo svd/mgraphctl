@@ -43,7 +43,17 @@ PAGE_MESSAGES, CAP_MESSAGES = 50, 200
 # `$orderby` names it too — otherwise the `$filter` is silently ignored (spec §8.8).
 MESSAGE_WINDOW_FIELD = "lastModifiedDateTime"
 CAP_ONE_ON_ONE = 500
-SEARCH_SIZE, CAP_SEARCH = 25, 200
+SEARCH_SIZE, CAP_SEARCH = 500, 1500
+# Graph rejects a search page over 501 hits, and stops supplying chat-message hits a little past
+# rank 1000 however large `size` is — two live terms ended at 1028 and 1261 — answering HTTP 400
+# for a `from` past that end. Nothing documents the ceiling and `total` overstates it (4177 for
+# the term that ended at 1028), so the depth reached is measured here and never read off `total`.
+SEARCH_CEILING = 1000
+# What a truncation means when the fetch stopped short of the bound: raising it would not help.
+DEPTH_NOTE = (
+    "(Graph stopped supplying hits before the bound — hits older than those fetched may be "
+    "missing; use a more specific term or a narrower term plus --limit)"
+)
 HOSTED_NAME_PREFIX = "teams_hosted_"
 HOSTED_ID_IN_NAME = 8
 # Every request carries the access token, so a URL taken from a message body is only ever
@@ -330,6 +340,27 @@ def _within(hit: dict, after: datetime | None, before: datetime | None) -> bool:
     return before is None or created <= before
 
 
+def _depth_suspect(hits: list[dict], after: datetime | None) -> bool:
+    """Whether Graph's own depth limit, rather than the caller's bound, may have cut the results.
+
+    A fetch that reached the ceiling says nothing about what lies past it, so the question is
+    whether it reached back beyond the window at all. The hits past rank `SEARCH_CEILING` are a
+    tail of far older messages — one term jumped from 2026 to 2021 there — so only the first
+    `SEARCH_CEILING` carry a date worth comparing, and the oldest of those is the reach. Without
+    an `--after` there is no boundary to compare it with, and the answer is yes.
+
+    Evidence, not proof: the order is not strictly date-descending, and an in-window hit has been
+    seen at rank 983.
+    """
+    if len(hits) < SEARCH_CEILING:
+        return False
+    if after is None:
+        return True
+    dated = [parse_graph_dt(dig(h, "resource.createdDateTime")) for h in hits[:SEARCH_CEILING]]
+    oldest = min((d for d in dated if d is not None), default=None)
+    return oldest is None or oldest >= after
+
+
 def search_chat_messages(
     client: GraphClient,
     q: str,
@@ -338,13 +369,20 @@ def search_chat_messages(
     before: datetime | None,
     limit: int,
 ) -> SearchResult:
-    """Search chat and channel messages. The Search API has no date filter, so we apply one."""
-    found = client.search(["chatMessage"], q, size=SEARCH_SIZE, limit=limit)
+    """Search chat and channel messages, and apply the date window here.
+
+    KQL does offer one date term for chat messages, `sent`, but it disagrees with the
+    `createdDateTime` the window is measured against and drops hits: on one live window it
+    returned 186 of the 251 hits a full fetch found, and its per-day counts changed as the range
+    widened. So the window stays a client-side pass over everything fetched, and `fetched` above
+    `count` in the envelope is the price of it.
+    """
+    found = client.search(["chatMessage"], q, size=SEARCH_SIZE, limit=limit, tolerate_depth=True)
     hits = [h for h in found.hits if _within(h, after, before)]
     return SearchResult(
         hits=hits,
         total=found.total,
-        more=found.more,
+        more=found.more or _depth_suspect(found.hits, after),
         fetched=len(found.hits),
         cap=limit,
         query={"entityTypes": "chatMessage", "query": q},

@@ -197,6 +197,9 @@ class ListResult:
     truncated: bool = False
     empty_text: str = "No results."
     hit_cap: int | None = None
+    # What to say instead when the fetch was cut short by something other than a bound this
+    # module can name. Diagnostic text only: it is written to stderr, never to the JSON envelope.
+    truncation_note: str | None = None
     # False on verbs with no `--all`, so the truncation note never suggests a flag they lack.
     supports_all: bool = True
     extra: dict | None = None
@@ -604,6 +607,8 @@ def notes(result: Result) -> list[str]:
     """The diagnostic lines `emit` writes to stderr: how the fetch was cut short, if it was."""
     if not isinstance(result, ListResult) or not result.truncated:
         return []
+    if result.truncation_note:
+        return [result.truncation_note]
     if result.hit_cap:
         return [f"(hit the {result.hit_cap}-item cap — narrow the query)"]
     if result.supports_all:

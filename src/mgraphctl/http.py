@@ -776,7 +776,17 @@ class GraphClient:
         limit: int,
         fields: list[str] | None = None,
         enable_top_results: bool = False,
+        tolerate_depth: bool = False,
     ) -> SearchResult:
+        """Page `POST /search/query` on `from`/`size` until `limit` or the results run out.
+
+        `tolerate_depth` is for entity types whose result set ends before the caller's bound and
+        before `moreResultsAvailable` says so: it stops at a page that carries no hits, and reads
+        an HTTP 400 past the first page as that end rather than as a failure. Either way the hits
+        already fetched come back with `more` set, so the caller reports an incomplete result
+        instead of a clean one. Without the flag a page with no hits and `moreResultsAvailable`
+        true would be asked for again at a higher offset until Graph refused it.
+        """
         hits: list[dict] = []
         total: int | None = None
         pending = False
@@ -792,8 +802,17 @@ class GraphClient:
                 body["fields"] = list(fields)
             if enable_top_results:
                 body["enableTopResults"] = True
-            payload = self.post("/search/query", json={"requests": [body]}) or {}
+            try:
+                payload = self.post("/search/query", json={"requests": [body]}) or {}
+            except GraphError as exc:
+                # Past the end of the result set Graph answers 400, not an empty page. On the
+                # first page a 400 is a bad request and stays an error; later it is the end.
+                if not (tolerate_depth and exc.status == 400 and offset > 0):
+                    raise
+                pending = True
+                break
             pending = False
+            before = len(hits)
             for value in payload.get("value") or []:
                 for container in value.get("hitsContainers") or []:
                     hits.extend(container.get("hits") or [])
@@ -802,6 +821,11 @@ class GraphClient:
                     if container.get("moreResultsAvailable"):
                         pending = True
             offset += size
+            if tolerate_depth and len(hits) == before:
+                # No hits on this page: the result set has ended, whatever `moreResultsAvailable`
+                # claims. `pending` is left as the page reported it, so a page that claims more
+                # and delivers none is reported as an incomplete result.
+                break
             if not pending or len(hits) >= limit:
                 break
         return SearchResult(hits=hits[:limit], total=total, more=pending or len(hits) > limit)

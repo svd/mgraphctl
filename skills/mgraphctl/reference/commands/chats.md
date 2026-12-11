@@ -124,13 +124,27 @@ are in [`../commands.md`](../commands.md).
 | `--after DT` | — | Only hits after this time. |
 | `--before DT` | — | Only hits before this time. |
 | `--limit N` | 25 | Maximum items. |
-| `--all` | off | Fetch every page, cap 200. |
+| `--all` | off | Fetch every page, cap 1500. |
 | `--json` | off | Print JSON instead of text. |
 
 - **Graph:** `POST /search/query {requests:[{entityTypes:["chatMessage"], query:{queryString}, from,
-  size:25}]}`, paging on `moreResultsAvailable`.
+  size:500}]}`, paging on `moreResultsAvailable`.
 - **Scopes:** `Chat.Read`; channel hits also need `ChannelMessage.Read.All` to read further.
-- **Notes:** the date window is applied client-side on `createdDateTime`. Its body is the Search
+- **Notes:** the date window is applied client-side on `createdDateTime`.
+  Graph stops supplying chat-message hits a little past rank 1000 — two live terms ended at 1028
+  and 1261 — and `total` is no guide to where (it said 4177 for the term that ended at 1028), so
+  `--all` carries a cap past that ceiling and the fetch normally ends at Graph's depth instead.
+  `truncated` is then true unless the oldest `createdDateTime` among the first 1000 hits is older
+  than `--after`, which is evidence that the window lies ahead of the ceiling rather than proof:
+  the order is not strictly date-descending, and an in-window hit has been seen at rank 983.
+  Without `--after` there is no boundary to compare, so a fetch that deep is always `truncated`.
+  `truncated` is also true when Graph answers a page with no hits while still claiming more, or
+  refuses an offset past the end with HTTP 400 — the hits already fetched are returned either
+  way, and a 400 on the first page is still an error. `fetched` below `cap` with `truncated` true
+  is Graph's depth ending the fetch; `fetched` at `cap` is mgraphctl's own bound.
+  KQL does offer a `sent` date term for chat messages, but it disagrees with `createdDateTime`
+  and drops hits — 186 of 251 on one live window, with per-day counts that change as the range
+  widens — so the window is never pushed into the query. Its body is the Search
   API's `summary` snippet, not the whole message — read the thread with `chats messages` or
   `teams channel messages`.
   Each hit carries its routing twice: `where` is the text column, `chat:<id>` or
